@@ -89,6 +89,22 @@
       "type": "object",
       "title": "Connect to EarthRanger"
     },
+    "conservancy_conditions": {
+      "additionalProperties": false,
+      "properties": {
+        "lead_days": {
+          "default": 90,
+          "description": "Rainfall, drought, temperature, soil moisture, burnt area and NDVI are summarised for each conservancy from this many days before a survey's first patrol to its last patrol.",
+          "maximum": 365,
+          "minimum": 0,
+          "title": "Days Before the Survey",
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object",
+      "title": "Conservancy Covariates"
+    },
     "base_map_defs": {
       "additionalProperties": false,
       "properties": {
@@ -414,6 +430,7 @@
       "time_range",
       "gee_client",
       "connection_config",
+      "conservancy_conditions",
       "base_map_defs"
     ]
   },

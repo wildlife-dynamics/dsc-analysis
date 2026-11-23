@@ -13,7 +13,7 @@ requirements:
     channel: https://repo.prefix.dev/ecoscope-workflows-custom/
 
   - name: ecoscope-workflows-ext-distance-sample-counts
-    version: "1.2.0.*"
+    version: "1.2.1.*"
     channel: https://repo.prefix.dev/ecoscope-workflows-custom/
 
   - name: pydeck
@@ -190,7 +190,8 @@ workflow:
       argvalues: ${{ workflow.visited_transects.return }}
 
   # ===========================================================================
-  # 4. GEE covariate labelling: NDVI around the survey date, slope, woody cover.
+  # 4. GEE covariate labelling: NDVI around the survey date, slope, woody cover per transect;
+  #    rainfall, drought, temperature, soil moisture, burnt area and NDVI per conservancy.
   # ===========================================================================
   - name: Label surveyed transect areas with covariates
     id: transect_areas
@@ -211,6 +212,36 @@ workflow:
       slope_scale: 30.0
       woody_scale: 50.0
       max_workers: 4
+
+  # Conservancy-wide conditions around each survey, from lead_days before its first patrol to its last:
+  # rainfall and drought (CHIRPS, SPI against 1991-2020), mean temperature and soil moisture (ERA5-Land),
+  # burnt area (MODIS MCD64A1) and NDVI (MODIS MOD13Q1, also drawn as a map). Boundaries ship with the
+  # extension package (data/mara_conservancies.parquet), keyed by EarthRanger site name.
+  - name: Load conservancy boundaries
+    id: site_boundaries
+    task: load_site_boundaries
+    partial:
+      sites: ${{ workflow.connection_config.return }}
+      boundaries_path: null
+
+  - name: Conservancy Covariates
+    id: conservancy_conditions
+    task: label_conservancy_covariates
+    partial:
+      client: ${{ workflow.gee_client.return }}
+      boundaries: ${{ workflow.site_boundaries.return }}
+      periods: ${{ workflow.survey_periods.return }}
+      spi_baseline_start: 1991
+      spi_baseline_end: 2020
+      min_mean_coverage: 0.75
+      ndvi_map_pixels: 900
+      max_workers: 4
+
+  - name: Conservancy covariates table per period
+    id: conservancy_covariates
+    task: conservancy_covariate_tables
+    partial:
+      conditions: ${{ workflow.conservancy_conditions.return }}
 
   # ===========================================================================
   # 5. Gather outputs: the analysis data, then every export file in its folder.
@@ -312,6 +343,17 @@ workflow:
       filetype: gpkg
       add_run_date: false
 
+  - name: Persist conservancy covariates as csv
+    id: persist_conservancy_covariates
+    task: persist_survey_files
+    partial:
+      frames: ${{ workflow.conservancy_covariates.return }}
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      subfolder: ER_ConservancyCovariates
+      suffix: conservancy_covariates
+      filetype: csv
+      add_run_date: false
+
   # Products built from every site and period together: combined latest transects and survey areas,
   # combined and processed metadata, and the quarterly survey log.
   - name: Write cross-survey analysis outputs
@@ -332,57 +374,66 @@ workflow:
   # Each widget is two steps: one builds the number, table or chart per period, one shows it.
   # ===========================================================================
 
-  # ---- Tiles: effort, coverage and counts at a glance
-  - name: Sum surveyed distance per period
-    id: total_distance_per_period
-    task: dataframe_column_sum
-    partial:
-      column_name: distance
-    mapvalues:
-      argnames: df
-      argvalues: ${{ workflow.field_effort.return }}
+  # ---- Summary and cards: what happened this period, compared with the site's previous survey. A
+  # paragraph, then four cards (effort, animals per km, species, conditions), each with its change
+  # since the last survey and a sparkline of the site's history.
 
-  - name: Show total distance
-    id: total_distance_grouped_widget
-    task: single_value_widget
+  - name: Summarise each survey period
+    id: period_summary
+    task: build_period_summary
     partial:
-      values: ${{ workflow.total_distance_per_period.return }}
-      title: "Distance (km)"
-      decimal_places: 1
+      analysis: ${{ workflow.analysis_data.return }}
+      transect_lines: ${{ workflow.transect_lines.return }}
+      visited: ${{ workflow.visited_transects.return }}
+      effort: ${{ workflow.field_effort.return }}
+      conditions: ${{ workflow.conservancy_conditions.return }}
 
-  - name: Sum man-hours per period
-    id: total_man_hours_per_period
-    task: dataframe_column_sum
+  - name: Show the survey summary
+    id: summary_widget
+    task: summary_text_widget
     partial:
-      column_name: man_hours
-    mapvalues:
-      argnames: df
-      argvalues: ${{ workflow.field_effort.return }}
+      summary: ${{ workflow.period_summary.return }}
+      title: "Survey Summary"
 
-  - name: Show man-hours
-    id: total_effort_grouped_widget
-    task: single_value_widget
+  - name: Show the effort card
+    id: effort_card
+    task: sparkline_card_widget
     partial:
-      values: ${{ workflow.total_man_hours_per_period.return }}
-      title: "Man-hours"
-      decimal_places: 1
+      summary: ${{ workflow.period_summary.return }}
+      card: effort
+      title: "Effort"
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      filename_suffix: effort_card
 
-  - name: Count transects surveyed per period
-    id: total_transects_per_period
-    task: dataframe_column_nunique
+  - name: Show the animals per km card
+    id: animals_per_km_card
+    task: sparkline_card_widget
     partial:
-      column_name: name
-    mapvalues:
-      argnames: df
-      argvalues: ${{ workflow.transect_areas.return }}
+      summary: ${{ workflow.period_summary.return }}
+      card: animals_per_km
+      title: "Animals per km"
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      filename_suffix: animals_per_km_card
 
-  - name: Show transects surveyed
-    id: total_transects_grouped_widget
-    task: single_value_widget
+  - name: Show the species seen card
+    id: species_card
+    task: sparkline_card_widget
     partial:
-      values: ${{ workflow.total_transects_per_period.return }}
-      title: "Transects Surveyed"
-      decimal_places: 0
+      summary: ${{ workflow.period_summary.return }}
+      card: species
+      title: "Species Seen"
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      filename_suffix: species_card
+
+  - name: Show the conditions card
+    id: conditions_card
+    task: sparkline_card_widget
+    partial:
+      summary: ${{ workflow.period_summary.return }}
+      card: conditions
+      title: "Conditions"
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      filename_suffix: conditions_card
 
   - name: List transects not surveyed per period
     id: missed_transects
@@ -390,70 +441,43 @@ workflow:
     partial:
       visited: ${{ workflow.visited_transects.return }}
 
-  - name: Count transects not surveyed per period
-    id: missed_transects_count
-    task: count_rows
-    partial:
-      frames: ${{ workflow.missed_transects.return }}
-
-  - name: Show transects not surveyed
-    id: missed_transects_tile
-    task: single_value_widget
-    partial:
-      values: ${{ workflow.missed_transects_count.return }}
-      title: "Not Surveyed"
-      decimal_places: 0
-
-  - name: Count sightings per period
-    id: sightings_per_period
-    task: sighting_totals
-    partial:
-      analysis: ${{ workflow.analysis_data.return }}
-      metric: sightings
-
-  - name: Show sightings
-    id: sightings_tile
-    task: single_value_widget
-    partial:
-      values: ${{ workflow.sightings_per_period.return }}
-      title: "Sightings"
-      decimal_places: 0
-
-  - name: Count animals per period
-    id: animals_per_period
-    task: sighting_totals
-    partial:
-      analysis: ${{ workflow.analysis_data.return }}
-      metric: animals
-
-  - name: Show animals counted
-    id: animals_tile
-    task: single_value_widget
-    partial:
-      values: ${{ workflow.animals_per_period.return }}
-      title: "Animals Counted"
-      decimal_places: 0
-
-  - name: Count species per period
-    id: species_per_period
-    task: sighting_totals
-    partial:
-      analysis: ${{ workflow.analysis_data.return }}
-      metric: species
-
-  - name: Show species seen
-    id: species_tile
-    task: single_value_widget
-    partial:
-      values: ${{ workflow.species_per_period.return }}
-      title: "Species Seen"
-      decimal_places: 0
-
   # ---- Survey overview map: surveyed corridors and lines, transects not surveyed, and sightings coloured by
   # species and sized by group size.
   - name: Map Base Layers
     id: base_map_defs
     task: set_base_maps
+
+  - name: Conservancy boundary per period
+    id: period_boundaries
+    task: conservancy_boundary_per_period
+    partial:
+      conditions: ${{ workflow.conservancy_conditions.return }}
+
+  - name: Create outline layer for the conservancy boundary
+    id: boundary_layer
+    task: create_geojson_layer
+    skipif:
+      conditions:
+        - any_is_empty_df
+        - any_dependency_skipped
+        - all_geometry_are_none
+    partial:
+      tooltip_columns: ["name"]
+      data_url: null
+      layer_style:
+        filled: false
+        stroked: true
+        get_line_color: [91, 42, 134]
+        get_line_width: 2.5
+        opacity: 1
+      legend:
+        title: ""
+        values:
+          - label: Conservancy Boundary
+            color: "#5b2a86"
+    mapvalues:
+      argnames: geodataframe
+      argvalues: ${{ workflow.period_boundaries.return }}
 
   - name: Create polygon layer for transect areas
     id: transect_areas_layer
@@ -588,6 +612,7 @@ workflow:
       iterables:
         - ${{ workflow.transect_areas_layer.return }}
         - ${{ workflow.transect_lines_layer.return }}
+        - ${{ workflow.boundary_layer.return }}
         - ${{ workflow.missed_lines_layer.return }}
         - ${{ workflow.events_point_layer.return }}
 
@@ -666,6 +691,41 @@ workflow:
     task: merge_widget_views
     partial:
       widgets: ${{ workflow.survey_overview_map_single_views.return }}
+
+  # ---- Conservancy NDVI over the covariate window (from "Days Before the Survey" to the survey's end).
+
+  - name: Draw the conservancy NDVI map per period
+    id: conservancy_ndvi_maps
+    task: draw_conservancy_ndvi_maps
+    partial:
+      conditions: ${{ workflow.conservancy_conditions.return }}
+      transect_lines: ${{ workflow.transect_lines.return }}
+      base_maps: ${{ workflow.base_map_defs.return }}
+      max_zoom: 15
+
+  - name: Show the conservancy NDVI map
+    id: conservancy_ndvi_map_widget
+    task: map_widget
+    partial:
+      maps: ${{ workflow.conservancy_ndvi_maps.return }}
+      title: "Conservancy NDVI"
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      filename_suffix: conservancy_ndvi_map
+
+  - name: Draw animals per km against the conservancy's conditions
+    id: counts_vs_conditions
+    task: draw_counts_vs_conditions
+    partial:
+      summary: ${{ workflow.period_summary.return }}
+
+  - name: Show animals per km against conditions
+    id: counts_vs_conditions_widget
+    task: chart_widget
+    partial:
+      charts: ${{ workflow.counts_vs_conditions.return }}
+      title: "Animals per km and Conditions"
+      root_path: ${{ env.ECOSCOPE_WORKFLOWS_RESULTS }}
+      filename_suffix: counts_vs_conditions
 
   # ---- Charts
   - name: Draw animals counted per species
@@ -881,15 +941,15 @@ workflow:
     partial:
       details: ${{ workflow.workflow_details.return }}
       widgets:
-        - ${{ workflow.total_distance_grouped_widget.return }}
-        - ${{ workflow.total_effort_grouped_widget.return }}
-        - ${{ workflow.total_transects_grouped_widget.return }}
-        - ${{ workflow.missed_transects_tile.return }}
-        - ${{ workflow.sightings_tile.return }}
-        - ${{ workflow.animals_tile.return }}
-        - ${{ workflow.species_tile.return }}
+        - ${{ workflow.summary_widget.return }}
+        - ${{ workflow.effort_card.return }}
+        - ${{ workflow.animals_per_km_card.return }}
+        - ${{ workflow.species_card.return }}
+        - ${{ workflow.conditions_card.return }}
         - ${{ workflow.survey_overview_map_widget.return }}
         - ${{ workflow.species_chart_widget.return }}
+        - ${{ workflow.conservancy_ndvi_map_widget.return }}
+        - ${{ workflow.counts_vs_conditions_widget.return }}
         - ${{ workflow.distance_histogram_widget.return }}
         - ${{ workflow.effort_by_day_widget.return }}
         - ${{ workflow.site_trends_widget.return }}

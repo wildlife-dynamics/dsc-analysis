@@ -11,12 +11,6 @@ import os
 import warnings  # 🧪
 from typing import Any
 
-from ecoscope.platform.tasks.analysis import (
-    dataframe_column_nunique as dataframe_column_nunique,
-)
-from ecoscope.platform.tasks.analysis import (
-    dataframe_column_sum as dataframe_column_sum,
-)
 from ecoscope.platform.tasks.config import set_workflow_details as set_workflow_details
 from ecoscope.platform.tasks.filter import set_time_range as set_time_range
 from ecoscope.platform.tasks.groupby import groupbykey as groupbykey
@@ -48,6 +42,12 @@ from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
     connect_sites as connect_sites,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
+    conservancy_boundary_per_period as conservancy_boundary_per_period,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
+    conservancy_covariate_tables as conservancy_covariate_tables,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
     fetch_site_events as fetch_site_events,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
@@ -57,10 +57,16 @@ from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
     fetch_site_transects as fetch_site_transects,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
+    label_conservancy_covariates as label_conservancy_covariates,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
     label_transect_covariates as label_transect_covariates,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
     link_events_to_patrols as link_events_to_patrols,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
+    load_site_boundaries as load_site_boundaries,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.io import (
     persist_survey_files as persist_survey_files,
@@ -78,13 +84,19 @@ from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     build_missed_transects as build_missed_transects,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
+    build_period_summary as build_period_summary,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     build_transect_covariates as build_transect_covariates,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     chart_widget as chart_widget,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
-    count_rows as count_rows,
+    draw_conservancy_ndvi_maps as draw_conservancy_ndvi_maps,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
+    draw_counts_vs_conditions as draw_counts_vs_conditions,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     draw_distance_histogram as draw_distance_histogram,
@@ -99,13 +111,16 @@ from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     draw_species_chart as draw_species_chart,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
-    sighting_totals as sighting_totals,
+    map_widget as map_widget,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
-    single_value_widget as single_value_widget,
+    sparkline_card_widget as sparkline_card_widget,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     style_sightings_for_map as style_sightings_for_map,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
+    summary_text_widget as summary_text_widget,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.results import (
     table_widget as table_widget,
@@ -555,6 +570,74 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .call()
     )
 
+    site_boundaries = (
+        task(load_site_boundaries)
+        .validate()
+        .set_task_instance_id("site_boundaries")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            sites=connection_config,
+            boundaries_path=None,
+            **(params.get("site_boundaries") or {}),
+        )
+        .call()
+    )
+
+    conservancy_conditions = (
+        task(label_conservancy_covariates)
+        .validate()
+        .set_task_instance_id("conservancy_conditions")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            client=gee_client,
+            boundaries=site_boundaries,
+            periods=survey_periods,
+            spi_baseline_start=1991,
+            spi_baseline_end=2020,
+            min_mean_coverage=0.75,
+            ndvi_map_pixels=900,
+            max_workers=4,
+            **(params.get("conservancy_conditions") or {}),
+        )
+        .call()
+    )
+
+    conservancy_covariates = (
+        task(conservancy_covariate_tables)
+        .validate()
+        .set_task_instance_id("conservancy_covariates")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            conditions=conservancy_conditions,
+            **(params.get("conservancy_covariates") or {}),
+        )
+        .call()
+    )
+
     analysis_data = (
         task(build_analysis_data)
         .validate()
@@ -779,6 +862,31 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .call()
     )
 
+    persist_conservancy_covariates = (
+        task(persist_survey_files)
+        .validate()
+        .set_task_instance_id("persist_conservancy_covariates")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            frames=conservancy_covariates,
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            subfolder="ER_ConservancyCovariates",
+            suffix="conservancy_covariates",
+            filetype="csv",
+            add_run_date=False,
+            **(params.get("persist_conservancy_covariates") or {}),
+        )
+        .call()
+    )
+
     cross_survey_outputs = (
         task(write_cross_survey_outputs)
         .validate()
@@ -805,10 +913,10 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .call()
     )
 
-    total_distance_per_period = (
-        task(dataframe_column_sum)
+    period_summary = (
+        task(build_period_summary)
         .validate()
-        .set_task_instance_id("total_distance_per_period")
+        .set_task_instance_id("period_summary")
         .handle_errors()
         .with_tracing()
         .skipif(
@@ -819,37 +927,20 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
             unpack_depth=1,
         )
         .partial(
-            column_name="distance", **(params.get("total_distance_per_period") or {})
-        )
-        .mapvalues(argnames=["df"], argvalues=field_effort)
-    )
-
-    total_distance_grouped_widget = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("total_distance_grouped_widget")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            values=total_distance_per_period,
-            title="Distance (km)",
-            decimal_places=1,
-            **(params.get("total_distance_grouped_widget") or {}),
+            analysis=analysis_data,
+            transect_lines=transect_lines,
+            visited=visited_transects,
+            effort=field_effort,
+            conditions=conservancy_conditions,
+            **(params.get("period_summary") or {}),
         )
         .call()
     )
 
-    total_man_hours_per_period = (
-        task(dataframe_column_sum)
+    summary_widget = (
+        task(summary_text_widget)
         .validate()
-        .set_task_instance_id("total_man_hours_per_period")
+        .set_task_instance_id("summary_widget")
         .handle_errors()
         .with_tracing()
         .skipif(
@@ -860,54 +951,17 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
             unpack_depth=1,
         )
         .partial(
-            column_name="man_hours", **(params.get("total_man_hours_per_period") or {})
-        )
-        .mapvalues(argnames=["df"], argvalues=field_effort)
-    )
-
-    total_effort_grouped_widget = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("total_effort_grouped_widget")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            values=total_man_hours_per_period,
-            title="Man-hours",
-            decimal_places=1,
-            **(params.get("total_effort_grouped_widget") or {}),
+            summary=period_summary,
+            title="Survey Summary",
+            **(params.get("summary_widget") or {}),
         )
         .call()
     )
 
-    total_transects_per_period = (
-        task(dataframe_column_nunique)
+    effort_card = (
+        task(sparkline_card_widget)
         .validate()
-        .set_task_instance_id("total_transects_per_period")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(column_name="name", **(params.get("total_transects_per_period") or {}))
-        .mapvalues(argnames=["df"], argvalues=transect_areas)
-    )
-
-    total_transects_grouped_widget = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("total_transects_grouped_widget")
+        .set_task_instance_id("effort_card")
         .handle_errors()
         .with_tracing()
         .skipif(
@@ -918,10 +972,84 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
             unpack_depth=1,
         )
         .partial(
-            values=total_transects_per_period,
-            title="Transects Surveyed",
-            decimal_places=0,
-            **(params.get("total_transects_grouped_widget") or {}),
+            summary=period_summary,
+            card="effort",
+            title="Effort",
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            filename_suffix="effort_card",
+            **(params.get("effort_card") or {}),
+        )
+        .call()
+    )
+
+    animals_per_km_card = (
+        task(sparkline_card_widget)
+        .validate()
+        .set_task_instance_id("animals_per_km_card")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            summary=period_summary,
+            card="animals_per_km",
+            title="Animals per km",
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            filename_suffix="animals_per_km_card",
+            **(params.get("animals_per_km_card") or {}),
+        )
+        .call()
+    )
+
+    species_card = (
+        task(sparkline_card_widget)
+        .validate()
+        .set_task_instance_id("species_card")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            summary=period_summary,
+            card="species",
+            title="Species Seen",
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            filename_suffix="species_card",
+            **(params.get("species_card") or {}),
+        )
+        .call()
+    )
+
+    conditions_card = (
+        task(sparkline_card_widget)
+        .validate()
+        .set_task_instance_id("conditions_card")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            summary=period_summary,
+            card="conditions",
+            title="Conditions",
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            filename_suffix="conditions_card",
+            **(params.get("conditions_card") or {}),
         )
         .call()
     )
@@ -943,176 +1071,6 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .call()
     )
 
-    missed_transects_count = (
-        task(count_rows)
-        .validate()
-        .set_task_instance_id("missed_transects_count")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            frames=missed_transects, **(params.get("missed_transects_count") or {})
-        )
-        .call()
-    )
-
-    missed_transects_tile = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("missed_transects_tile")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            values=missed_transects_count,
-            title="Not Surveyed",
-            decimal_places=0,
-            **(params.get("missed_transects_tile") or {}),
-        )
-        .call()
-    )
-
-    sightings_per_period = (
-        task(sighting_totals)
-        .validate()
-        .set_task_instance_id("sightings_per_period")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            analysis=analysis_data,
-            metric="sightings",
-            **(params.get("sightings_per_period") or {}),
-        )
-        .call()
-    )
-
-    sightings_tile = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("sightings_tile")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            values=sightings_per_period,
-            title="Sightings",
-            decimal_places=0,
-            **(params.get("sightings_tile") or {}),
-        )
-        .call()
-    )
-
-    animals_per_period = (
-        task(sighting_totals)
-        .validate()
-        .set_task_instance_id("animals_per_period")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            analysis=analysis_data,
-            metric="animals",
-            **(params.get("animals_per_period") or {}),
-        )
-        .call()
-    )
-
-    animals_tile = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("animals_tile")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            values=animals_per_period,
-            title="Animals Counted",
-            decimal_places=0,
-            **(params.get("animals_tile") or {}),
-        )
-        .call()
-    )
-
-    species_per_period = (
-        task(sighting_totals)
-        .validate()
-        .set_task_instance_id("species_per_period")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            analysis=analysis_data,
-            metric="species",
-            **(params.get("species_per_period") or {}),
-        )
-        .call()
-    )
-
-    species_tile = (
-        task(single_value_widget)
-        .validate()
-        .set_task_instance_id("species_tile")
-        .handle_errors()
-        .with_tracing()
-        .skipif(
-            conditions=[
-                any_is_empty_df,
-                any_dependency_skipped,
-            ],
-            unpack_depth=1,
-        )
-        .partial(
-            values=species_per_period,
-            title="Species Seen",
-            decimal_places=0,
-            **(params.get("species_tile") or {}),
-        )
-        .call()
-    )
-
     base_map_defs = (
         task(set_base_maps)
         .validate()
@@ -1128,6 +1086,58 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         )
         .partial(**(params.get("base_map_defs") or {}))
         .call()
+    )
+
+    period_boundaries = (
+        task(conservancy_boundary_per_period)
+        .validate()
+        .set_task_instance_id("period_boundaries")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            conditions=conservancy_conditions, **(params.get("period_boundaries") or {})
+        )
+        .call()
+    )
+
+    boundary_layer = (
+        task(create_geojson_layer)
+        .validate()
+        .set_task_instance_id("boundary_layer")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+                all_geometry_are_none,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            tooltip_columns=["name"],
+            data_url=None,
+            layer_style={
+                "filled": False,
+                "stroked": True,
+                "get_line_color": [91, 42, 134],
+                "get_line_width": 2.5,
+                "opacity": 1,
+            },
+            legend={
+                "title": "",
+                "values": [{"label": "Conservancy Boundary", "color": "#5b2a86"}],
+            },
+            **(params.get("boundary_layer") or {}),
+        )
+        .mapvalues(argnames=["geodataframe"], argvalues=period_boundaries)
     )
 
     transect_areas_layer = (
@@ -1322,6 +1332,7 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
             iterables=[
                 transect_areas_layer,
                 transect_lines_layer,
+                boundary_layer,
                 missed_lines_layer,
                 events_point_layer,
             ],
@@ -1470,6 +1481,92 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .partial(
             widgets=survey_overview_map_single_views,
             **(params.get("survey_overview_map_widget") or {}),
+        )
+        .call()
+    )
+
+    conservancy_ndvi_maps = (
+        task(draw_conservancy_ndvi_maps)
+        .validate()
+        .set_task_instance_id("conservancy_ndvi_maps")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            conditions=conservancy_conditions,
+            transect_lines=transect_lines,
+            base_maps=base_map_defs,
+            max_zoom=15,
+            **(params.get("conservancy_ndvi_maps") or {}),
+        )
+        .call()
+    )
+
+    conservancy_ndvi_map_widget = (
+        task(map_widget)
+        .validate()
+        .set_task_instance_id("conservancy_ndvi_map_widget")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            maps=conservancy_ndvi_maps,
+            title="Conservancy NDVI",
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            filename_suffix="conservancy_ndvi_map",
+            **(params.get("conservancy_ndvi_map_widget") or {}),
+        )
+        .call()
+    )
+
+    counts_vs_conditions = (
+        task(draw_counts_vs_conditions)
+        .validate()
+        .set_task_instance_id("counts_vs_conditions")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(summary=period_summary, **(params.get("counts_vs_conditions") or {}))
+        .call()
+    )
+
+    counts_vs_conditions_widget = (
+        task(chart_widget)
+        .validate()
+        .set_task_instance_id("counts_vs_conditions_widget")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            charts=counts_vs_conditions,
+            title="Animals per km and Conditions",
+            root_path=os.environ["ECOSCOPE_WORKFLOWS_RESULTS"],
+            filename_suffix="counts_vs_conditions",
+            **(params.get("counts_vs_conditions_widget") or {}),
         )
         .call()
     )
@@ -1987,15 +2084,15 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .partial(
             details=workflow_details,
             widgets=[
-                total_distance_grouped_widget,
-                total_effort_grouped_widget,
-                total_transects_grouped_widget,
-                missed_transects_tile,
-                sightings_tile,
-                animals_tile,
-                species_tile,
+                summary_widget,
+                effort_card,
+                animals_per_km_card,
+                species_card,
+                conditions_card,
                 survey_overview_map_widget,
                 species_chart_widget,
+                conservancy_ndvi_map_widget,
+                counts_vs_conditions_widget,
                 distance_histogram_widget,
                 effort_by_day_widget,
                 site_trends_widget,
