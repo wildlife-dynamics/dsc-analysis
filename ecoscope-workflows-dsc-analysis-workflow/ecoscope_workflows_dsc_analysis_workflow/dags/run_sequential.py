@@ -147,6 +147,9 @@ from ecoscope_workflows_ext_distance_sample_counts.tasks.transformation import (
     split_survey_periods as split_survey_periods,
 )
 from ecoscope_workflows_ext_distance_sample_counts.tasks.transformation import (
+    standardize_survey_metadata as standardize_survey_metadata,
+)
+from ecoscope_workflows_ext_distance_sample_counts.tasks.transformation import (
     visited_transect_lines as visited_transect_lines,
 )
 from ecoscope_workflows_ext_ste.tasks.spatial_operations import (
@@ -355,10 +358,10 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
         .call()
     )
 
-    survey_metadata = (
+    raw_survey_metadata = (
         task(build_survey_metadata)
         .validate()
-        .set_task_instance_id("survey_metadata")
+        .set_task_instance_id("raw_survey_metadata")
         .handle_errors()
         .with_tracing()
         .skipif(
@@ -368,7 +371,7 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
             ],
             unpack_depth=1,
         )
-        .partial(periods=survey_periods, **(params.get("survey_metadata") or {}))
+        .partial(periods=survey_periods, **(params.get("raw_survey_metadata") or {}))
         .call()
     )
 
@@ -460,6 +463,27 @@ def main(params: dict[str, Any], validate_params_schema: bool = True):
             cap_style="flat",
             resolution=5,
             **(params.get("site_transects") or {}),
+        )
+        .call()
+    )
+
+    survey_metadata = (
+        task(standardize_survey_metadata)
+        .validate()
+        .set_task_instance_id("survey_metadata")
+        .handle_errors()
+        .with_tracing()
+        .skipif(
+            conditions=[
+                any_is_empty_df,
+                any_dependency_skipped,
+            ],
+            unpack_depth=1,
+        )
+        .partial(
+            metadata=raw_survey_metadata,
+            transects=site_transects,
+            **(params.get("survey_metadata") or {}),
         )
         .call()
     )
