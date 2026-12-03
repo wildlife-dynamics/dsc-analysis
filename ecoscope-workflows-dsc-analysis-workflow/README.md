@@ -6,7 +6,7 @@
 ```yaml
 # fingerprint:
 artifacts_sha256_basic: 0e74a46dfb4b5b91d27b503c070bd5da8d84f37ed78983aa4961c0faea86835e
-artifacts_sha256_strict: e7ba9d3f08cb1298333a592a4101f834bc2a22b7d0938338bb99391faaae29ca
+artifacts_sha256_strict: a936260c5b7fd4f121f0e47c3542fd1ab7468a9be2cd51e5878706e962721ca9
 installed_requirements:
 - channel: https://repo.prefix.dev/ecoscope-workflows/
   name: ecoscope-platform
@@ -19,7 +19,7 @@ installed_requirements:
   version: {version: ==0.0.28}
 - channel: https://repo.prefix.dev/ecoscope-workflows-custom/
   name: ecoscope-workflows-ext-distance-sample-counts
-  version: {version: ==1.2.3}
+  version: {version: ==1.2.4}
 - channel: conda-forge
   name: pydeck
   version: {version: ==0.9.2}
